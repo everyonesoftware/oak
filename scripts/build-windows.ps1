@@ -38,8 +38,9 @@ try {
             '7ac8f55befb93720f048f2c788704543fbc632c0164a8239ecbdefc9559481c5') {
             throw 'w64devkit download has an unexpected SHA-256.'
         }
-        Push-Location $work
-        try { & $package -y } finally { Pop-Location }
+        # The GUI self-extractor must finish before GCC is resolved.
+        $extract = Start-Process -FilePath $package -ArgumentList '-y' -WorkingDirectory $work -Wait -PassThru
+        if ($extract.ExitCode -ne 0) { throw "w64devkit extraction failed ($($extract.ExitCode))." }
         $GccBin = Join-Path $work 'w64devkit/bin'
     }
     $GccBin = (Resolve-Path -LiteralPath $GccBin).Path
@@ -75,5 +76,8 @@ try {
     }
 } finally {
     Pop-Location
-    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+    if (Test-Path -LiteralPath $work) {
+        try { Remove-Item -LiteralPath $work -Recurse -Force }
+        catch { Write-Warning "Temporary build cleanup failed: $_" }
+    }
 }
