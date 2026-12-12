@@ -90,7 +90,7 @@ pub fn check(functions: &[ast::Function<'_>]) -> Result<ir::Program, Error> {
         return Err(functions[entry.id]
             .name
             .site
-            .error("entry point must be `function main(CurrentProcess process) -> Int32`"));
+            .error("entry point must be `function main(process: CurrentProcess) -> Int32`"));
     }
     let mut checked = Vec::new();
     for function in functions {
@@ -151,10 +151,11 @@ impl<'a> Checker<'a, '_> {
         let mut returns = false;
         for statement in statements {
             let checked = match statement {
-                ast::Statement::Define(ty, name, value) => {
+                ast::Statement::Define(name, annotation, value) => {
                     let (value, range) = self.expression(scope, value)?;
-                    let value = exact(value, range, *ty)?;
-                    ir::Statement::Define(self.bind(scope, *name, *ty, range)?, value)
+                    let ty = annotation.unwrap_or(value.ty);
+                    let value = exact(value, range, ty)?;
+                    ir::Statement::Define(self.bind(scope, *name, ty, range)?, value)
                 }
                 ast::Statement::If(condition, branch) => {
                     let checked = check_condition(scope, condition)?;

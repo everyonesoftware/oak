@@ -7,7 +7,7 @@ const GUARD: &str = "    if (value < Int32.min || value > Int32.max) {\n        
 fn incomplete_guards_and_nonexiting_guards_do_not_prove_narrowing() {
     for guard in [
         "if (value < Int32.min) { return 1; }",
-        "if (value < Int32.min || value > Int32.max) { Int32 marker = 1; }",
+        "if (value < Int32.min || value > Int32.max) { marker: Int32 = 1; }",
         "if (value < Int32.min && value > Int32.max) { return 1; }",
         "if (value < Int32.min || value >= Int64.max) { return 1; }",
     ] {
@@ -19,13 +19,13 @@ fn incomplete_guards_and_nonexiting_guards_do_not_prove_narrowing() {
 #[test]
 fn conjunction_proves_narrowing_only_on_the_taken_path() {
     let inside = GUARDED.replace(GUARD,
-        "if (Int32.min <= value && Int32.max >= value) { Int32 narrowed = value; return narrowed; } return 1;");
+        "if (Int32.min <= value && Int32.max >= value) { narrowed: Int32 = value; return narrowed; } return 1;");
     let outside = inside.replace("return narrowed; } return 1;", "return narrowed; }");
     assert!(compile_to_c(&outside)
         .unwrap_err()
         .message
         .contains("cannot prove"));
-    let inside = inside.replace("    Int32 narrowed = value;\n    process.getOutputStream().writeLine(narrowed);\n    return 0;\n", "");
+    let inside = inside.replace("    narrowed: Int32 = value;\n    process.getOutputStream().writeLine(narrowed);\n    return 0;\n", "");
     assert!(compile_to_c(&inside).is_ok());
 }
 
@@ -38,7 +38,8 @@ fn numeric_conditions_are_not_truthy() {
 
 #[test]
 fn process_capability_cannot_be_forged_from_an_integer() {
-    let error = compile_to_c(&GUARDED.replace("report(process, 42)", "report(0, 42)")).unwrap_err();
+    let error =
+        compile_to_c(&GUARDED.replace("report(process, number)", "report(0, number)")).unwrap_err();
     assert_eq!(error.message, "expected CurrentProcess, got Int32");
 }
 

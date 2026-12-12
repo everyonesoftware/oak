@@ -28,7 +28,7 @@ pub type Comparison<'a> = (Atom<'a>, Compare, Atom<'a>);
 // Disjunction of conjunctions; evaluation is left-to-right and short-circuiting.
 pub type Condition<'a> = Vec<Vec<Comparison<'a>>>;
 pub enum Statement<'a> {
-    Define(Type, Token<'a>, Expression<'a>),
+    Define(Token<'a>, Option<Type>, Expression<'a>),
     If(Condition<'a>, Vec<Statement<'a>>),
     WriteLine(Token<'a>, Atom<'a>),
     Return(Expression<'a>),
@@ -65,12 +65,12 @@ fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
                 .count()
         } else if first.is_ascii_digit() {
             rest.bytes().take_while(u8::is_ascii_digit).count()
-        } else if ["->", "<=", ">=", "==", "!=", "||", "&&"]
+        } else if ["->", ":=", "<=", ">=", "==", "!=", "||", "&&"]
             .iter()
             .any(|p| rest.starts_with(p))
         {
             2
-        } else if "(){}.,;=<>-".contains(first) {
+        } else if "(){}.,;:=<>-".contains(first) {
             1
         } else {
             return Err(site.error(format!("unexpected character {first:?}")));
@@ -173,7 +173,11 @@ impl<'a> Parser<'a> {
     fn function(&mut self) -> Result<Function<'a>, Error> {
         self.expect("function")?;
         let name = self.name()?;
-        let parameters = self.list(|p| Ok((p.ty()?, p.name()?)))?;
+        let parameters = self.list(|p| {
+            let name = p.name()?;
+            p.expect(":")?;
+            Ok((p.ty()?, name))
+        })?;
         self.expect("->")?;
         let result = self.ty()?;
         let body = self.block(0)?;
@@ -207,19 +211,28 @@ impl<'a> Parser<'a> {
         }
         let statement = if self.eat("return") {
             Statement::Return(self.expression()?)
-        } else if ["Int32", "Int64", "CurrentProcess"].contains(&self.current().text) {
-            let ty = self.ty()?;
-            let name = self.name()?;
-            self.expect("=")?;
-            Statement::Define(ty, name, self.expression()?)
         } else {
-            let receiver = self.name()?;
-            for part in [".", "getOutputStream", "(", ")", ".", "writeLine", "("] {
-                self.expect(part)?;
+            let name = self.name()?;
+            if self.eat(":=") {
+                Statement::Define(name, None, self.expression()?)
+            } else if self.eat(":") {
+                let ty = self.ty()?;
+                self.expect("=")?;
+                Statement::Define(name, Some(ty), self.expression()?)
+            } else {
+                if !self.at(".") {
+                    return Err(self
+                        .current()
+                        .site
+                        .error("expected `:`, `:=`, or `.` after the name"));
+                }
+                for part in [".", "getOutputStream", "(", ")", ".", "writeLine", "("] {
+                    self.expect(part)?;
+                }
+                let arg = self.atom()?;
+                self.expect(")")?;
+                Statement::WriteLine(name, arg)
             }
-            let arg = self.atom()?;
-            self.expect(")")?;
-            Statement::WriteLine(receiver, arg)
         };
         self.expect(";")?;
         Ok(statement)

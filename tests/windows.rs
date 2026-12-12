@@ -77,7 +77,7 @@ fn removing_guard_rejects_implicit_narrowing() {
     let output = case.build(&GUARDED.replacen(GUARD, "", 1));
     assert_eq!(output.status.code(), Some(1));
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("sample.oak:2:22:"), "{error}");
+    assert!(error.contains("sample.oak:2:23:"), "{error}");
     assert!(
         error.contains("cannot prove Int64 fits in Int32"),
         "{error}"
