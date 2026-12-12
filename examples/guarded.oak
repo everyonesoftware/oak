@@ -1,0 +1,12 @@
+function report(CurrentProcess process, Int64 value) -> Int32 {
+    if (value < Int32.min || value > Int32.max) {
+        return 1;
+    }
+    Int32 narrowed = value;
+    process.getOutputStream().writeLine(narrowed);
+    return 0;
+}
+
+function main(CurrentProcess process) -> Int32 {
+    return report(process, 42);
+}
