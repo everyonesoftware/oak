@@ -4,7 +4,15 @@ Oak's first compiler builds small Windows x64 console programs. It checks types 
 
 ## Try it on Windows
 
-Install Rust/Cargo and put a Windows x64 MinGW-w64 GCC on `PATH`. With Rust's `x86_64-pc-windows-gnu` toolchain and a standalone GCC distribution that lacks Rust's expected unwind library, use Rust's bundled linker libraries (`$env:RUSTFLAGS = '-C link-self-contained=yes'` in PowerShell).
+| Platform | Compiler download |
+| --- | --- |
+| Windows x64 | [Latest GitHub release](https://github.com/everyonesoftware/oak/releases/latest) |
+
+Download the compiler `.exe` and put a Windows x64 MinGW-w64 GCC on `PATH`. Run `oak-<version>-windows-x64.exe --version` to check the compiler. The compiler needs GCC to build Oak programs; the programs it builds don't need GCC or Rust to run.
+
+### Build from source
+
+Install Rust/Cargo and GCC. With Rust's `x86_64-pc-windows-gnu` toolchain and a standalone GCC distribution that lacks Rust's expected unwind library, use Rust's bundled linker libraries (`$env:RUSTFLAGS = '-C link-self-contained=yes'` in PowerShell).
 
 ```powershell
 cargo build --locked

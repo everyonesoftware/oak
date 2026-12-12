@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "name": "Oak",
+  "verify": "scripts/verify-release.sh",
+  "versionSource": "git-commit-count",
+  "platforms": {
+    "windows": {
+      "label": "Windows x64",
+      "script": "scripts/build-windows.ps1",
+      "path": "dist/windows",
+      "inputs": [
+        "src/",
+        "tests/",
+        "examples/",
+        "Cargo.toml",
+        "Cargo.lock",
+        "scripts/"
+      ],
+      "prepare": "scripts/prepare-windows.mjs"
+    }
+  },
+  "sharedInputs": [
+    ".gitattributes",
+    ".github/"
+  ],
+  "ignoredInputs": [
+    "README.md",
+    "AGENTS.md",
+    "docs/",
+    ".gitignore"
+  ]
+}

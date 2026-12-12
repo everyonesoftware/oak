@@ -5,7 +5,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "Usage: oak build <source.oak> [-o <app.exe>]";
+const USAGE: &str = "Usage: oak build <source.oak> [-o <app.exe>]\n       oak --version";
+const VERSION: &str = match option_env!("OAK_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 fn main() -> ExitCode {
     match run(env::args_os().skip(1).collect()) {
@@ -20,6 +24,10 @@ fn run(args: Vec<OsString>) -> Result<(), String> {
     let (input, output) = match args.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");
+            return Ok(());
+        }
+        [flag] if flag == "--version" || flag == "-V" => {
+            println!("oak {VERSION}");
             return Ok(());
         }
         [command, input] if command == "build" => {
