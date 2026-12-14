@@ -28,6 +28,8 @@ Run `cargo test --locked` on Windows with GCC on `PATH` for front-end and native
 
 The [Oak extension](extension/vscode/README.md) lives in this repository. The Windows x64 VSIX bundles Oak for editor analysis, so editing does not require Rust, GCC, or a separate Oak install. Oak currently checks one source file at a time; navigation and references follow that same boundary.
 
+For releases that include the extension, download `oak-<version>-win32-x64.vsix` alongside the compiler in the GitHub release's **Assets**, then use **Extensions: Install from VSIX…** in VS Code. Older compiler-only releases are unchanged.
+
 To build a local VSIX, use the same Windows toolchain as above, Node.js 22 or later, and PowerShell 7:
 
 ```powershell

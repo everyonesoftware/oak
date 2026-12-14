@@ -39,7 +39,7 @@ try {
     Push-Location $stage
     try {
         $candidate = Join-Path $stage (Split-Path -Leaf $asset)
-        npx.cmd --yes --package=@vscode/vsce@4.1.1 -- vsce package --target win32-x64 --no-dependencies --out $candidate
+        npx.cmd --yes --package=@vscode/vsce@4.1.1 -- vsce package --target win32-x64 --no-dependencies --out $candidate | Out-Host
         $null = New-Item -ItemType Directory -Force -Path $output
         Copy-Item -LiteralPath $candidate -Destination $asset
     } finally {
