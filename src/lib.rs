@@ -1,10 +1,11 @@
 mod c;
 mod check;
+pub mod editor;
 mod ir;
 mod model;
 mod syntax;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct Site {
     pub line: usize,
     pub column: usize,
@@ -18,7 +19,7 @@ impl Site {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Error {
     pub site: Site,
     pub message: String,

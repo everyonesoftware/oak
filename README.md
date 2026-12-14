@@ -24,4 +24,18 @@ It prints `42` and exits with code `0`. The guard in `examples/guarded.oak` prov
 
 Run `cargo test --locked` on Windows with GCC on `PATH` for front-end and native build/run tests. The native smoke test moves the executable to an otherwise empty folder, removes its source, and launches it without `PATH`. Windows system DLLs are not bundled.
 
+## VS Code
+
+The [Oak extension](extension/vscode/README.md) lives in this repository. The Windows x64 VSIX bundles Oak for editor analysis, so editing does not require Rust, GCC, or a separate Oak install. Oak currently checks one source file at a time; navigation and references follow that same boundary.
+
+To build a local VSIX, use the same Windows toolchain as above, Node.js 22 or later, and PowerShell 7:
+
+```powershell
+cargo build --locked --release
+./scripts/package-vscode.ps1 -Compiler target/release/oak.exe -Version 0.1.0
+code --install-extension dist/oak-0.1.0-win32-x64.vsix
+```
+
+`0.1.0` is the Cargo development version; for a versioned compiler build, pass the version reported by `oak --version`. To exercise the providers using the installed VSIX in an isolated VS Code profile, run `node scripts/test-vscode.cjs <path-to-Code.exe> <path-to-vsix>`.
+
 See [the Windows-first language slice](docs/windows-first.md) for scope and semantics. Interpretation, browser output, and Android packaging are not implemented.

@@ -10,4 +10,6 @@ An inferred local has the type of its initializer, not the smallest type that co
 
 Numeric values use signed `Int32` and `Int64`. Literals have exact ranges. Initialized locals and parameters are not reassignable in this slice; this doesn't settle future declaration or mutability syntax. The checker narrows ranges from comparisons against constants. It can use the false path of an early-return guard (`if (value < Int32.min || value > Int32.max) { return 1; }`). It conservatively retains no new facts after a branch that can continue. It rejects an implicit conversion unless the possible range fits. It does not specialize functions based on callers.
 
-Not in this slice: arithmetic and its overflow policy, user-defined types, async, a language server, an interpreter, and additional targets. In particular, the documented source syntax is not a stable compatibility promise.
+The VS Code extension uses `oak editor` to analyze the current buffer without building or running it. Editor queries are single-file like the compiler; the JSON command is an internal interface, not a stable Language Server Protocol endpoint.
+
+Not in this slice: arithmetic and its overflow policy, user-defined types, async, multi-file modules, an interpreter, and additional targets. In particular, the documented source syntax is not a stable compatibility promise.

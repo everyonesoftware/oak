@@ -7,6 +7,14 @@ pub struct Token<'a> {
     pub text: &'a str,
     pub site: Site,
 }
+impl Token<'_> {
+    fn end(self) -> Site {
+        Site {
+            column: self.site.column + self.text.len(),
+            ..self.site
+        }
+    }
+}
 #[derive(Clone, Copy)]
 pub enum Atom<'a> {
     Number(i64, Site),
@@ -28,19 +36,28 @@ pub type Comparison<'a> = (Atom<'a>, Compare, Atom<'a>);
 // Disjunction of conjunctions; evaluation is left-to-right and short-circuiting.
 pub type Condition<'a> = Vec<Vec<Comparison<'a>>>;
 pub enum Statement<'a> {
-    Define(Token<'a>, Option<Type>, Expression<'a>),
-    If(Condition<'a>, Vec<Statement<'a>>),
+    Define(Token<'a>, Option<Type>, Expression<'a>, Site),
+    If(Condition<'a>, Block<'a>),
     WriteLine(Token<'a>, Atom<'a>),
     Return(Expression<'a>),
 }
+pub struct Block<'a> {
+    pub statements: Vec<Statement<'a>>,
+    pub start: Site,
+    pub limit: Site,
+    pub end: Site,
+}
 pub struct Function<'a> {
+    pub start: Site,
     pub name: Token<'a>,
     pub parameters: Vec<(Type, Token<'a>)>,
     pub result: Type,
-    pub body: Vec<Statement<'a>>,
+    pub body: Block<'a>,
 }
-fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
+fn lex(source: &str, recover: bool) -> (Vec<Token<'_>>, Option<Error>, Site) {
     let mut tokens = Vec::new();
+    let mut diagnostic = None;
+    let mut trailing_comment = None;
     let (mut line, mut column) = (1, 1);
     let mut rest = source;
     while let Some(first) = rest.chars().next() {
@@ -56,7 +73,12 @@ fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
             continue;
         }
         if rest.starts_with("//") {
-            rest = rest.find('\n').map_or("", |end| &rest[end..]);
+            let len = rest.find('\n').unwrap_or(rest.len());
+            if len == rest.len() {
+                trailing_comment = Some(site);
+            }
+            column += len;
+            rest = &rest[len..];
             continue;
         }
         let len = if first.is_ascii_alphabetic() || first == '_' {
@@ -73,7 +95,11 @@ fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
         } else if "(){}.,;:=<>-".contains(first) {
             1
         } else {
-            return Err(site.error(format!("unexpected character {first:?}")));
+            diagnostic.get_or_insert_with(|| site.error(format!("unexpected character {first:?}")));
+            if !recover {
+                break;
+            }
+            first.len_utf8()
         };
         tokens.push(Token {
             text: &rest[..len],
@@ -82,26 +108,60 @@ fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
         rest = &rest[len..];
         column += len;
     }
+    let physical_end = Site { line, column };
     tokens.push(Token {
         text: "",
-        site: Site { line, column },
+        // Preserve the strict lexer’s diagnostic location on trailing comments.
+        site: trailing_comment.unwrap_or(physical_end),
     });
-    Ok(tokens)
+    (tokens, diagnostic, physical_end)
 }
 pub fn parse(source: &str) -> Result<Vec<Function<'_>>, Error> {
+    let (functions, diagnostic) = parse_source(source, false);
+    diagnostic.map_or(Ok(functions), Err)
+}
+
+pub fn parse_recovering(source: &str) -> (Vec<Function<'_>>, Option<Error>) {
+    parse_source(source, true)
+}
+
+fn parse_source(source: &str, recover: bool) -> (Vec<Function<'_>>, Option<Error>) {
+    let (tokens, diagnostic, physical_end) = lex(source, recover);
+    if !recover && diagnostic.is_some() {
+        return (Vec::new(), diagnostic);
+    }
     let mut parser = Parser {
-        tokens: lex(source)?,
+        tokens,
         index: 0,
+        recover,
+        diagnostic,
+        physical_end,
     };
     let mut functions = Vec::new();
     while !parser.at("") {
-        functions.push(parser.function()?);
+        let start = parser.index;
+        match parser.function() {
+            Ok(function) => functions.push(function),
+            Err(error) => {
+                parser.diagnostic.get_or_insert(error);
+                if !recover {
+                    break;
+                }
+                parser.index = start + 1;
+                while !parser.at("") && !parser.at("function") {
+                    parser.bump();
+                }
+            }
+        }
     }
-    Ok(functions)
+    (functions, parser.diagnostic)
 }
 struct Parser<'a> {
     tokens: Vec<Token<'a>>,
     index: usize,
+    recover: bool,
+    diagnostic: Option<Error>,
+    physical_end: Site,
 }
 impl<'a> Parser<'a> {
     fn current(&self) -> Token<'a> {
@@ -171,6 +231,7 @@ impl<'a> Parser<'a> {
         Ok(items)
     }
     fn function(&mut self) -> Result<Function<'a>, Error> {
+        let start = self.current().site;
         self.expect("function")?;
         let name = self.name()?;
         let parameters = self.list(|p| {
@@ -182,25 +243,96 @@ impl<'a> Parser<'a> {
         let result = self.ty()?;
         let body = self.block(0)?;
         Ok(Function {
+            start,
             name,
             parameters,
             result,
             body,
         })
     }
-    fn block(&mut self, depth: usize) -> Result<Vec<Statement<'a>>, Error> {
+    fn block(&mut self, depth: usize) -> Result<Block<'a>, Error> {
         if depth > 64 {
             return Err(self.current().site.error("blocks nested too deeply"));
         }
+        let open = self.current();
         self.expect("{")?;
         let mut statements = Vec::new();
-        while !self.eat("}") {
-            if self.at("") {
-                return Err(self.current().site.error("expected `}`"));
+        let (limit, end) = loop {
+            let start = self.index;
+            let first = self.current();
+            let statement = match first.text {
+                "}" => {
+                    self.bump();
+                    break (first.site, first.end());
+                }
+                "" => Err(first.site.error("expected `}`")),
+                _ => self.statement(depth),
+            };
+            match statement {
+                Ok(statement) => statements.push(statement),
+                Err(error) if self.recover => {
+                    self.diagnostic.get_or_insert(error);
+                    if matches!(first.text, "" | "function") {
+                        self.index = start;
+                        // An EOF caret is still inside an unfinished block.
+                        let end = if first.text.is_empty() {
+                            self.physical_end
+                        } else {
+                            first.site
+                        };
+                        let limit = Site {
+                            column: end.column + usize::from(first.text.is_empty()),
+                            ..end
+                        };
+                        break (limit, end);
+                    }
+                    self.recover_statement(start);
+                }
+                Err(error) => return Err(error),
             }
-            statements.push(self.statement(depth)?);
+        };
+        Ok(Block {
+            statements,
+            start: open.end(),
+            limit,
+            end,
+        })
+    }
+    fn recover_statement(&mut self, start: usize) {
+        let first = self.tokens[start];
+        self.index = start + 1;
+        let mut braces = usize::from(first.text == "{");
+        while !self.at("") && !self.at("function") {
+            match self.current().text {
+                "}" if braces == 0 => break,
+                "}" => {
+                    braces -= 1;
+                    self.bump();
+                    if braces == 0 {
+                        break;
+                    }
+                }
+                "{" => {
+                    braces += 1;
+                    self.bump();
+                }
+                ";" if braces == 0 => {
+                    self.bump();
+                    break;
+                }
+                "return" | "if" if braces == 0 => break,
+                name if braces == 0
+                    && self.current().site.line > first.site.line
+                    && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && matches!(self.tokens[self.index + 1].text, ":" | ":=" | ".") =>
+                {
+                    break
+                }
+                _ => {
+                    self.bump();
+                }
+            }
         }
-        Ok(statements)
     }
     fn statement(&mut self, depth: usize) -> Result<Statement<'a>, Error> {
         if self.eat("if") {
@@ -213,12 +345,19 @@ impl<'a> Parser<'a> {
             Statement::Return(self.expression()?)
         } else {
             let name = self.name()?;
-            if self.eat(":=") {
-                Statement::Define(name, None, self.expression()?)
-            } else if self.eat(":") {
-                let ty = self.ty()?;
-                self.expect("=")?;
-                Statement::Define(name, Some(ty), self.expression()?)
+            if self.at(":=") || self.at(":") {
+                let annotation = if self.eat(":=") {
+                    None
+                } else {
+                    self.expect(":")?;
+                    let ty = self.ty()?;
+                    self.expect("=")?;
+                    Some(ty)
+                };
+                let value = self.expression()?;
+                let end = self.current().end();
+                self.expect(";")?;
+                return Ok(Statement::Define(name, annotation, value, end));
             } else {
                 if !self.at(".") {
                     return Err(self

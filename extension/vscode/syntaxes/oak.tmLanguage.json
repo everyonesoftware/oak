@@ -1,0 +1,31 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Oak",
+  "scopeName": "source.oak",
+  "patterns": [
+    { "name": "comment.line.documentation.oak", "match": "///(?!/).*$" },
+    { "name": "comment.line.double-slash.oak", "match": "//.*$" },
+    {
+      "match": "\\b(function)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+      "captures": { "1": { "name": "keyword.declaration.function.oak" }, "2": { "name": "entity.name.function.oak" } }
+    },
+    { "name": "keyword.declaration.function.oak", "match": "\\bfunction\\b" },
+    { "name": "keyword.control.oak", "match": "\\b(?:if|return)\\b" },
+    { "name": "support.type.builtin.oak", "match": "\\b(?:Int32|Int64|CurrentProcess)\\b" },
+    {
+      "match": "(\\.)\\s*(min|max)\\b",
+      "captures": { "1": { "name": "punctuation.accessor.oak" }, "2": { "name": "support.constant.numeric.oak" } }
+    },
+    {
+      "match": "(\\.)\\s*(getOutputStream|writeLine)\\b",
+      "captures": { "1": { "name": "punctuation.accessor.oak" }, "2": { "name": "support.function.oak" } }
+    },
+    { "name": "variable.other.definition.oak", "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*:)" },
+    { "name": "variable.function.oak", "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*\\()" },
+    { "name": "constant.numeric.integer.oak", "match": "\\b[0-9]+\\b" },
+    { "name": "keyword.operator.oak", "match": "->|:=|<=|>=|==|!=|\\|\\||&&|[=<>-]" },
+    { "name": "punctuation.separator.oak", "match": "[.,;:]" },
+    { "name": "punctuation.section.block.oak", "match": "[{}]" },
+    { "name": "punctuation.section.group.oak", "match": "[()]" }
+  ]
+}

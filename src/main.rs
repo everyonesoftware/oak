@@ -1,11 +1,12 @@
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "Usage: oak build <source.oak> [-o <app.exe>]\n       oak --version";
+const USAGE: &str =
+    "Usage: oak build <source.oak> [-o <app.exe>]\n       oak editor\n       oak --version";
 const VERSION: &str = match option_env!("OAK_RELEASE_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
@@ -29,6 +30,20 @@ fn run(args: Vec<OsString>) -> Result<(), String> {
         [flag] if flag == "--version" || flag == "-V" => {
             println!("oak {VERSION}");
             return Ok(());
+        }
+        [command] if command == "editor" => {
+            let mut source = String::new();
+            io::stdin()
+                .lock()
+                .read_to_string(&mut source)
+                .map_err(|error| format!("read editor input: {error}"))?;
+            let mut stdout = io::BufWriter::new(io::stdout().lock());
+            serde_json::to_writer(&mut stdout, &oak::editor::analyze(&source))
+                .map_err(|error| format!("write editor output: {error}"))?;
+            return stdout
+                .write_all(b"\n")
+                .and_then(|()| stdout.flush())
+                .map_err(|error| format!("write editor output: {error}"));
         }
         [command, input] if command == "build" => {
             let input = Path::new(input);

@@ -1,0 +1,22 @@
+{
+  "Oak console entry point": {
+    "prefix": "main",
+    "body": ["function main(process: CurrentProcess) -> Int32 {", "\t$0", "\treturn 0;", "}"],
+    "description": "Declare the Oak console entry point"
+  },
+  "Oak function": {
+    "prefix": "function",
+    "body": ["function ${1:name}(${2}) -> ${3:Int32} {", "\treturn ${4:0};", "}", "$0"],
+    "description": "Declare a function"
+  },
+  "Oak conditional": {
+    "prefix": "if",
+    "body": ["if (${1:value} ${2:<} ${3:Int32.max}) {", "\t$0", "}"],
+    "description": "Test an integer comparison"
+  },
+  "Write to Oak console": {
+    "prefix": "writeLine",
+    "body": ["${1:process}.getOutputStream().writeLine(${2:0});$0"],
+    "description": "Write an Int32 and newline to standard output"
+  }
+}
