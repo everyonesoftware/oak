@@ -2,5 +2,3 @@
 /.oak-build-*/
 *.exe
 /dist/
-/extension/vscode/node_modules/
-/extension/vscode/bin/

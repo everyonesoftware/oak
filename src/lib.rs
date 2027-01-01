@@ -1,11 +1,14 @@
 mod c;
 mod check;
-pub mod editor;
+mod diagnose;
 mod ir;
 mod model;
 mod syntax;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+pub use check::Note;
+pub use diagnose::{diagnose, Diagnostic};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Site {
     pub line: usize,
     pub column: usize,
@@ -19,7 +22,7 @@ impl Site {
     }
 }
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug)]
 pub struct Error {
     pub site: Site,
     pub message: String,
@@ -36,7 +39,12 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub fn compile_to_c(source: &str) -> Result<String, Error> {
+    compile_named_to_c(source, "<source>")
+}
+
+/// `name` is how failed runtime checks refer to the source file.
+pub fn compile_named_to_c(source: &str, name: &str) -> Result<String, Error> {
     let parsed = syntax::parse(source)?;
-    let checked = check::check(&parsed)?;
-    Ok(c::emit(&checked))
+    let checked = check::check(&parsed, &mut Vec::new())?;
+    Ok(c::emit(&checked, name))
 }

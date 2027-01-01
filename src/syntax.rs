@@ -1,63 +1,39 @@
 use crate::{Error, Site};
 
-use crate::model::{Compare, Type};
+use crate::model::{Arithmetic, Compare, Type};
 
 #[derive(Clone, Copy)]
 pub struct Token<'a> {
     pub text: &'a str,
     pub site: Site,
 }
-impl Token<'_> {
-    fn end(self) -> Site {
-        Site {
-            column: self.site.column + self.text.len(),
-            ..self.site
-        }
-    }
-}
-#[derive(Clone, Copy)]
-pub enum Atom<'a> {
+pub enum Expression<'a> {
     Number(i64, Site),
     Name(Token<'a>),
+    Call(Token<'a>, Vec<Expression<'a>>),
+    Arithmetic(Arithmetic, Site, Box<Expression<'a>>, Box<Expression<'a>>),
 }
-impl Atom<'_> {
-    pub fn site(self) -> Site {
-        match self {
-            Self::Number(_, site) => site,
-            Self::Name(t) => t.site,
-        }
-    }
-}
-pub enum Expression<'a> {
-    Atom(Atom<'a>),
-    Call(Token<'a>, Vec<Atom<'a>>),
-}
-pub type Comparison<'a> = (Atom<'a>, Compare, Atom<'a>);
+pub type Comparison<'a> = (Expression<'a>, Compare, Expression<'a>);
 // Disjunction of conjunctions; evaluation is left-to-right and short-circuiting.
 pub type Condition<'a> = Vec<Vec<Comparison<'a>>>;
 pub enum Statement<'a> {
-    Define(Token<'a>, Option<Type>, Expression<'a>, Site),
-    If(Condition<'a>, Block<'a>),
-    WriteLine(Token<'a>, Atom<'a>),
+    /// The flag says whether the binding is `mutable`.
+    Define(Token<'a>, bool, Option<Type>, Expression<'a>),
+    Assign(Token<'a>, Expression<'a>),
+    While(Condition<'a>, Vec<Statement<'a>>),
+    If(Condition<'a>, Vec<Statement<'a>>),
+    Unproven(Vec<Statement<'a>>),
+    WriteLine(Token<'a>, Expression<'a>),
     Return(Expression<'a>),
 }
-pub struct Block<'a> {
-    pub statements: Vec<Statement<'a>>,
-    pub start: Site,
-    pub limit: Site,
-    pub end: Site,
-}
 pub struct Function<'a> {
-    pub start: Site,
     pub name: Token<'a>,
     pub parameters: Vec<(Type, Token<'a>)>,
     pub result: Type,
-    pub body: Block<'a>,
+    pub body: Vec<Statement<'a>>,
 }
-fn lex(source: &str, recover: bool) -> (Vec<Token<'_>>, Option<Error>, Site) {
+fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
     let mut tokens = Vec::new();
-    let mut diagnostic = None;
-    let mut trailing_comment = None;
     let (mut line, mut column) = (1, 1);
     let mut rest = source;
     while let Some(first) = rest.chars().next() {
@@ -73,12 +49,7 @@ fn lex(source: &str, recover: bool) -> (Vec<Token<'_>>, Option<Error>, Site) {
             continue;
         }
         if rest.starts_with("//") {
-            let len = rest.find('\n').unwrap_or(rest.len());
-            if len == rest.len() {
-                trailing_comment = Some(site);
-            }
-            column += len;
-            rest = &rest[len..];
+            rest = rest.find('\n').map_or("", |end| &rest[end..]);
             continue;
         }
         let len = if first.is_ascii_alphabetic() || first == '_' {
@@ -92,14 +63,10 @@ fn lex(source: &str, recover: bool) -> (Vec<Token<'_>>, Option<Error>, Site) {
             .any(|p| rest.starts_with(p))
         {
             2
-        } else if "(){}.,;:=<>-".contains(first) {
+        } else if "(){}.,;:=<>-+*".contains(first) {
             1
         } else {
-            diagnostic.get_or_insert_with(|| site.error(format!("unexpected character {first:?}")));
-            if !recover {
-                break;
-            }
-            first.len_utf8()
+            return Err(site.error(format!("unexpected character {first:?}")));
         };
         tokens.push(Token {
             text: &rest[..len],
@@ -108,60 +75,31 @@ fn lex(source: &str, recover: bool) -> (Vec<Token<'_>>, Option<Error>, Site) {
         rest = &rest[len..];
         column += len;
     }
-    let physical_end = Site { line, column };
     tokens.push(Token {
         text: "",
-        // Preserve the strict lexer’s diagnostic location on trailing comments.
-        site: trailing_comment.unwrap_or(physical_end),
+        site: Site { line, column },
     });
-    (tokens, diagnostic, physical_end)
+    Ok(tokens)
 }
 pub fn parse(source: &str) -> Result<Vec<Function<'_>>, Error> {
-    let (functions, diagnostic) = parse_source(source, false);
-    diagnostic.map_or(Ok(functions), Err)
-}
-
-pub fn parse_recovering(source: &str) -> (Vec<Function<'_>>, Option<Error>) {
-    parse_source(source, true)
-}
-
-fn parse_source(source: &str, recover: bool) -> (Vec<Function<'_>>, Option<Error>) {
-    let (tokens, diagnostic, physical_end) = lex(source, recover);
-    if !recover && diagnostic.is_some() {
-        return (Vec::new(), diagnostic);
-    }
     let mut parser = Parser {
-        tokens,
+        tokens: lex(source)?,
         index: 0,
-        recover,
-        diagnostic,
-        physical_end,
+        nesting: 0,
+        operators: 0,
     };
     let mut functions = Vec::new();
     while !parser.at("") {
-        let start = parser.index;
-        match parser.function() {
-            Ok(function) => functions.push(function),
-            Err(error) => {
-                parser.diagnostic.get_or_insert(error);
-                if !recover {
-                    break;
-                }
-                parser.index = start + 1;
-                while !parser.at("") && !parser.at("function") {
-                    parser.bump();
-                }
-            }
-        }
+        functions.push(parser.function()?);
     }
-    (functions, parser.diagnostic)
+    Ok(functions)
 }
 struct Parser<'a> {
     tokens: Vec<Token<'a>>,
     index: usize,
-    recover: bool,
-    diagnostic: Option<Error>,
-    physical_end: Site,
+    // Both bound the depth of expression trees, which later passes walk recursively.
+    nesting: usize,
+    operators: usize,
 }
 impl<'a> Parser<'a> {
     fn current(&self) -> Token<'a> {
@@ -199,7 +137,15 @@ impl<'a> Parser<'a> {
             .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && !matches!(
                 token.text,
-                "function" | "return" | "if" | "Int32" | "Int64" | "CurrentProcess"
+                "function"
+                    | "return"
+                    | "if"
+                    | "unproven"
+                    | "while"
+                    | "mutable"
+                    | "Int32"
+                    | "Int64"
+                    | "CurrentProcess"
             )
         {
             Ok(token)
@@ -231,7 +177,6 @@ impl<'a> Parser<'a> {
         Ok(items)
     }
     fn function(&mut self) -> Result<Function<'a>, Error> {
-        let start = self.current().site;
         self.expect("function")?;
         let name = self.name()?;
         let parameters = self.list(|p| {
@@ -243,96 +188,25 @@ impl<'a> Parser<'a> {
         let result = self.ty()?;
         let body = self.block(0)?;
         Ok(Function {
-            start,
             name,
             parameters,
             result,
             body,
         })
     }
-    fn block(&mut self, depth: usize) -> Result<Block<'a>, Error> {
+    fn block(&mut self, depth: usize) -> Result<Vec<Statement<'a>>, Error> {
         if depth > 64 {
             return Err(self.current().site.error("blocks nested too deeply"));
         }
-        let open = self.current();
         self.expect("{")?;
         let mut statements = Vec::new();
-        let (limit, end) = loop {
-            let start = self.index;
-            let first = self.current();
-            let statement = match first.text {
-                "}" => {
-                    self.bump();
-                    break (first.site, first.end());
-                }
-                "" => Err(first.site.error("expected `}`")),
-                _ => self.statement(depth),
-            };
-            match statement {
-                Ok(statement) => statements.push(statement),
-                Err(error) if self.recover => {
-                    self.diagnostic.get_or_insert(error);
-                    if matches!(first.text, "" | "function") {
-                        self.index = start;
-                        // An EOF caret is still inside an unfinished block.
-                        let end = if first.text.is_empty() {
-                            self.physical_end
-                        } else {
-                            first.site
-                        };
-                        let limit = Site {
-                            column: end.column + usize::from(first.text.is_empty()),
-                            ..end
-                        };
-                        break (limit, end);
-                    }
-                    self.recover_statement(start);
-                }
-                Err(error) => return Err(error),
+        while !self.eat("}") {
+            if self.at("") {
+                return Err(self.current().site.error("expected `}`"));
             }
-        };
-        Ok(Block {
-            statements,
-            start: open.end(),
-            limit,
-            end,
-        })
-    }
-    fn recover_statement(&mut self, start: usize) {
-        let first = self.tokens[start];
-        self.index = start + 1;
-        let mut braces = usize::from(first.text == "{");
-        while !self.at("") && !self.at("function") {
-            match self.current().text {
-                "}" if braces == 0 => break,
-                "}" => {
-                    braces -= 1;
-                    self.bump();
-                    if braces == 0 {
-                        break;
-                    }
-                }
-                "{" => {
-                    braces += 1;
-                    self.bump();
-                }
-                ";" if braces == 0 => {
-                    self.bump();
-                    break;
-                }
-                "return" | "if" if braces == 0 => break,
-                name if braces == 0
-                    && self.current().site.line > first.site.line
-                    && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-                    && matches!(self.tokens[self.index + 1].text, ":" | ":=" | ".") =>
-                {
-                    break
-                }
-                _ => {
-                    self.bump();
-                }
-            }
+            statements.push(self.statement(depth)?);
         }
+        Ok(statements)
     }
     fn statement(&mut self, depth: usize) -> Result<Statement<'a>, Error> {
         if self.eat("if") {
@@ -341,34 +215,44 @@ impl<'a> Parser<'a> {
             self.expect(")")?;
             return Ok(Statement::If(condition, self.block(depth + 1)?));
         }
+        if self.eat("while") {
+            self.expect("(")?;
+            let condition = self.condition()?;
+            self.expect(")")?;
+            return Ok(Statement::While(condition, self.block(depth + 1)?));
+        }
+        if self.eat("unproven") {
+            return Ok(Statement::Unproven(self.block(depth + 1)?));
+        }
         let statement = if self.eat("return") {
             Statement::Return(self.expression()?)
         } else {
+            let mutable = self.eat("mutable");
             let name = self.name()?;
-            if self.at(":=") || self.at(":") {
-                let annotation = if self.eat(":=") {
-                    None
-                } else {
-                    self.expect(":")?;
-                    let ty = self.ty()?;
-                    self.expect("=")?;
-                    Some(ty)
-                };
-                let value = self.expression()?;
-                let end = self.current().end();
-                self.expect(";")?;
-                return Ok(Statement::Define(name, annotation, value, end));
+            if self.eat(":=") {
+                Statement::Define(name, mutable, None, self.expression()?)
+            } else if self.eat(":") {
+                let ty = self.ty()?;
+                self.expect("=")?;
+                Statement::Define(name, mutable, Some(ty), self.expression()?)
+            } else if mutable {
+                return Err(self
+                    .current()
+                    .site
+                    .error("expected `:` or `:=` after the name"));
+            } else if self.eat("=") {
+                Statement::Assign(name, self.expression()?)
             } else {
                 if !self.at(".") {
                     return Err(self
                         .current()
                         .site
-                        .error("expected `:`, `:=`, or `.` after the name"));
+                        .error("expected `:`, `:=`, `=`, or `.` after the name"));
                 }
                 for part in [".", "getOutputStream", "(", ")", ".", "writeLine", "("] {
                     self.expect(part)?;
                 }
-                let arg = self.atom()?;
+                let arg = self.expression()?;
                 self.expect(")")?;
                 Statement::WriteLine(name, arg)
             }
@@ -381,7 +265,7 @@ impl<'a> Parser<'a> {
         loop {
             let mut conjunction = Vec::new();
             loop {
-                let left = self.atom()?;
+                let left = self.expression()?;
                 let op = self.bump();
                 let compare = match op.text {
                     "<" => Compare::Lt,
@@ -396,7 +280,7 @@ impl<'a> Parser<'a> {
                             .error("expected a comparison; if requires a Boolean condition"))
                     }
                 };
-                conjunction.push((left, compare, self.atom()?));
+                conjunction.push((left, compare, self.expression()?));
                 if !self.eat("&&") {
                     break;
                 }
@@ -408,16 +292,53 @@ impl<'a> Parser<'a> {
         }
     }
     fn expression(&mut self) -> Result<Expression<'a>, Error> {
-        let atom = self.atom()?;
-        if let Atom::Name(name) = atom {
-            if self.at("(") {
-                return Ok(Expression::Call(name, self.list(Self::atom)?));
-            }
+        if self.nesting == 0 {
+            self.operators = 0;
         }
-        Ok(Expression::Atom(atom))
+        if self.nesting > 64 {
+            return Err(self.current().site.error("expression nested too deeply"));
+        }
+        self.nesting += 1;
+        let expression = self.sum();
+        self.nesting -= 1;
+        expression
     }
-    fn atom(&mut self) -> Result<Atom<'a>, Error> {
+    fn sum(&mut self) -> Result<Expression<'a>, Error> {
+        let mut left = self.product()?;
+        loop {
+            let op = match self.current().text {
+                "+" => Arithmetic::Add,
+                "-" => Arithmetic::Subtract,
+                _ => return Ok(left),
+            };
+            let site = self.operator()?;
+            left = Expression::Arithmetic(op, site, Box::new(left), Box::new(self.product()?));
+        }
+    }
+    fn product(&mut self) -> Result<Expression<'a>, Error> {
+        let mut left = self.operand()?;
+        while self.at("*") {
+            let site = self.operator()?;
+            let right = Box::new(self.operand()?);
+            left = Expression::Arithmetic(Arithmetic::Multiply, site, Box::new(left), right);
+        }
+        Ok(left)
+    }
+    fn operator(&mut self) -> Result<Site, Error> {
+        let site = self.bump().site;
+        self.operators += 1;
+        if self.operators > 256 {
+            return Err(site.error("too many operators in one expression"));
+        }
+        Ok(site)
+    }
+    fn operand(&mut self) -> Result<Expression<'a>, Error> {
         let token = self.current();
+        if self.eat("(") {
+            let inner = self.expression()?;
+            self.expect(")")?;
+            return Ok(inner);
+        }
         let negative = self.eat("-");
         if negative
             || self
@@ -437,7 +358,7 @@ impl<'a> Parser<'a> {
                         .site
                         .error("expected an integer literal within Int64 range")
                 })?;
-            return Ok(Atom::Number(number, token.site));
+            return Ok(Expression::Number(number, token.site));
         }
         if matches!(token.text, "Int32" | "Int64") {
             self.bump();
@@ -454,8 +375,12 @@ impl<'a> Parser<'a> {
                 (_, true) => i64::MIN,
                 (_, false) => i64::MAX,
             };
-            return Ok(Atom::Number(value, token.site));
+            return Ok(Expression::Number(value, token.site));
         }
-        Ok(Atom::Name(self.name()?))
+        let name = self.name()?;
+        if self.at("(") {
+            return Ok(Expression::Call(name, self.list(Self::expression)?));
+        }
+        Ok(Expression::Name(name))
     }
 }

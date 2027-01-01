@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #if !defined(_WIN64) || !defined(__x86_64__)
 #error Oak currently requires a Windows x64 C toolchain
@@ -24,4 +25,42 @@ static int oak_finish(OakProcess *process, int32_t status) {
         return 2;
     }
     return (int)status;
+}
+
+/* Runtime checks for `unproven` blocks. The compiler calls these only where it has no proof. */
+static _Noreturn void oak_fail(int line, int column, const char *problem) {
+    fflush(stdout);
+    fprintf(stderr, "oak: %s:%d:%d: check failed: %s\n", oak_source, line, column, problem);
+    exit(3);
+}
+
+static inline int32_t oak_to_int32(int64_t value, int line, int column) {
+    if (value < INT32_MIN || value > INT32_MAX) {
+        oak_fail(line, column, "value does not fit in Int32");
+    }
+    return (int32_t)value;
+}
+
+static inline int64_t oak_add(int64_t left, int64_t right, int line, int column) {
+    int64_t result;
+    if (__builtin_add_overflow(left, right, &result)) {
+        oak_fail(line, column, "`+` overflows Int64");
+    }
+    return result;
+}
+
+static inline int64_t oak_subtract(int64_t left, int64_t right, int line, int column) {
+    int64_t result;
+    if (__builtin_sub_overflow(left, right, &result)) {
+        oak_fail(line, column, "`-` overflows Int64");
+    }
+    return result;
+}
+
+static inline int64_t oak_multiply(int64_t left, int64_t right, int line, int column) {
+    int64_t result;
+    if (__builtin_mul_overflow(left, right, &result)) {
+        oak_fail(line, column, "`*` overflows Int64");
+    }
+    return result;
 }

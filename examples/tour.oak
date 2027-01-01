@@ -1,0 +1,34 @@
+// A tour of Oak's checks. Open this file in Builder.
+function double(value: Int32) -> Int64 {
+    return value + value;    // proven: two Int32 values always fit in Int64
+}
+
+function next(n: Int32) -> Int32 {
+    if (n == Int32.max) {
+        return n;
+    }
+    return n + 1;    // proven by the guard above; delete it to see an error
+}
+
+function total(a: Int32, b: Int32) -> Int32 {
+    unproven {
+        sum := a + b;    // not provable, so checked while the program runs
+        return sum;
+    }
+}
+
+function countToTen() -> Int32 {
+    mutable i := 0;
+    while (i < 10) {
+        i = i + 1;    // hover: never above 10
+    }
+    return i;         // hover: always 10
+}
+
+function main(process: CurrentProcess) -> Int32 {
+    process.getOutputStream().writeLine(next(41));
+    process.getOutputStream().writeLine(total(40, 2));
+    process.getOutputStream().writeLine(countToTen());
+    wide := double(21);
+    return 0;
+}

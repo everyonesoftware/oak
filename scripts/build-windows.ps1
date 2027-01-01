@@ -56,8 +56,6 @@ try {
     # Integration tests exercise the release-profile CLI Cargo builds here; publish those exact bytes.
     rustup run $Toolchain cargo test --locked --release
 
-    $testedCompiler = Join-Path $env:CARGO_TARGET_DIR 'release/oak.exe'
-
     if (-not $VerifyOnly) {
         $version = $env:OAK_RELEASE_VERSION
         $stage = Join-Path $root $env:RELEASE_ARTIFACT_DIR
@@ -65,21 +63,16 @@ try {
         $null = New-Item -ItemType Directory -Path $stage
         $asset = "oak-$version-windows-x64.exe"
         $executable = Join-Path $stage $asset
-        Copy-Item -LiteralPath $testedCompiler -Destination $executable
+        Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'release/oak.exe') -Destination $executable
         if ((& $executable --version).Trim() -cne "oak $version") { throw 'Packaged compiler reports the wrong version.' }
         $digest = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant()
-        $vsix = & (Join-Path $PSScriptRoot 'package-vscode.ps1') -Compiler $executable -Version $version -OutputDirectory $stage -Scratch $work
         @{
             version = $version
             sourceSha = $source
             asset = $asset
             sha256 = $digest
-            vsix = Split-Path -Leaf $vsix
-            vsixSha256 = (Get-FileHash -LiteralPath $vsix -Algorithm SHA256).Hash.ToLowerInvariant()
         } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'build.windows.json') -Encoding utf8
         Write-Host "Verified Oak $version ($source): $asset sha256:$digest"
-    } else {
-        & (Join-Path $PSScriptRoot 'package-vscode.ps1') -Compiler $testedCompiler -Version '0.1.0' -OutputDirectory $work -Scratch $work
     }
 } finally {
     Pop-Location

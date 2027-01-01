@@ -12,7 +12,6 @@
         "src/",
         "tests/",
         "examples/",
-        "extension/vscode/",
         "Cargo.toml",
         "Cargo.lock",
         "scripts/"

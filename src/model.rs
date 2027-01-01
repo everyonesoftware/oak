@@ -14,6 +14,21 @@ impl std::fmt::Display for Type {
     }
 }
 #[derive(Clone, Copy)]
+pub enum Arithmetic {
+    Add,
+    Subtract,
+    Multiply,
+}
+impl Arithmetic {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Subtract => "-",
+            Self::Multiply => "*",
+        }
+    }
+}
+#[derive(Clone, Copy)]
 pub enum Compare {
     Lt,
     Le,

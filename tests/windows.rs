@@ -102,3 +102,142 @@ fn representable_endpoints_write_exact_values() {
         assert_eq!(String::from_utf8_lossy(&run.stdout).trim_end(), value);
     }
 }
+
+#[test]
+fn arithmetic_computes_exact_values_in_left_to_right_order() {
+    let run = Case::new().build_and_run(
+        "function show(process: CurrentProcess, value: Int32) -> Int32 {
+            process.getOutputStream().writeLine(value);
+            return value;
+        }
+        function wide(a: Int32, b: Int32) -> Int64 { return a * b; }
+        function pair(a: Int32, b: Int64) -> Int32 { return 0; }
+        function main(process: CurrentProcess) -> Int32 {
+            total: Int64 = show(process, 1) + show(process, 2) * show(process, 3);
+            ignored := pair(show(process, 4), show(process, 5) + show(process, 6));
+            if (show(process, 7) < show(process, 8)) {
+                process.getOutputStream().writeLine((10 - 2 - 3) * 2);
+            }
+            if (wide(Int32.max, Int32.max) == 4611686014132420609) {
+                process.getOutputStream().writeLine(9);
+            }
+            return 0;
+        }",
+    );
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+        "1\n2\n3\n4\n5\n6\n7\n8\n10\n9\n"
+    );
+}
+
+#[test]
+fn unproven_checks_pass_values_that_fit() {
+    let run = Case::new().build_and_run(
+        "function add(process: CurrentProcess, a: Int32, b: Int32) -> Int32 {
+            unproven {
+                sum := a + b;
+                process.getOutputStream().writeLine(sum);
+                return 0;
+            }
+        }
+        function main(process: CurrentProcess) -> Int32 {
+            return add(process, 2147483600, 47);
+        }",
+    );
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim_end(),
+        "2147483647"
+    );
+}
+
+#[test]
+fn failed_checks_stop_the_program_in_evaluation_order() {
+    for (expression, problem) in [
+        ("big + 1", "`+` overflows Int64"),
+        ("0 - big - 2", "`-` overflows Int64"),
+        ("big * 2", "`*` overflows Int64"),
+        ("show(process, 2) + big", "`+` overflows Int64"),
+        (
+            "narrow(big) + show(process, 9)",
+            "value does not fit in Int32",
+        ),
+    ] {
+        let run = Case::new().build_and_run(&format!(
+            "function show(process: CurrentProcess, value: Int32) -> Int32 {{
+                process.getOutputStream().writeLine(value);
+                return value;
+            }}
+            function narrow(value: Int64) -> Int32 {{ unproven {{ return value; }} }}
+            function get() -> Int64 {{ return Int64.max; }}
+            function main(process: CurrentProcess) -> Int32 {{
+                big := get();
+                first := show(process, 1);
+                unproven {{ result: Int64 = {expression}; }}
+                last := show(process, 3);
+                return 0;
+            }}"
+        ));
+        assert_eq!(run.status.code(), Some(3), "{expression}");
+        let expected = if expression.starts_with("show") {
+            "1\n2\n"
+        } else {
+            "1\n"
+        };
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+            expected,
+            "{expression}"
+        );
+        let error = String::from_utf8_lossy(&run.stderr);
+        assert!(error.starts_with("oak: sample.oak:"), "{error}");
+        assert!(error.contains(problem), "{error}");
+    }
+}
+
+#[test]
+fn loops_run_and_update_mutable_locals() {
+    let run = Case::new().build_and_run(
+        "function main(process: CurrentProcess) -> Int32 {
+            mutable total: Int64 = 0;
+            mutable i := 0;
+            while (i < 5) {
+                mutable j := 0;
+                while (j < i) {
+                    if (total > 1000) { return 1; }
+                    total = total + i;
+                    j = j + 1;
+                }
+                i = i + 1;
+            }
+            unproven { narrowed: Int32 = total; process.getOutputStream().writeLine(narrowed); }
+            process.getOutputStream().writeLine(i);
+            return 0;
+        }",
+    );
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+        "30\n5\n"
+    );
+}
+
+#[test]
+fn a_loop_that_never_ends_is_not_optimized_away() {
+    let case = Case::new();
+    let build = case.build(
+        "function main(process: CurrentProcess) -> Int32 {
+            mutable i := 0;
+            while (i < 10) { i = i * 1; }
+            return 0;
+        }",
+    );
+    assert!(build.status.success());
+    let mut child = Command::new(case.0.join("app.exe")).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let finished = child.try_wait().unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(finished.is_none(), "{finished:?}");
+}

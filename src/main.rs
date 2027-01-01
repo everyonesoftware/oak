@@ -1,12 +1,11 @@
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-const USAGE: &str =
-    "Usage: oak build <source.oak> [-o <app.exe>]\n       oak editor\n       oak --version";
+const USAGE: &str = "Usage: oak build <source.oak> [-o <app.exe>]\n       oak check [--hover]   (reads source from stdin)\n       oak --version";
 const VERSION: &str = match option_env!("OAK_RELEASE_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
@@ -31,20 +30,8 @@ fn run(args: Vec<OsString>) -> Result<(), String> {
             println!("oak {VERSION}");
             return Ok(());
         }
-        [command] if command == "editor" => {
-            let mut source = String::new();
-            io::stdin()
-                .lock()
-                .read_to_string(&mut source)
-                .map_err(|error| format!("read editor input: {error}"))?;
-            let mut stdout = io::BufWriter::new(io::stdout().lock());
-            serde_json::to_writer(&mut stdout, &oak::editor::analyze(&source))
-                .map_err(|error| format!("write editor output: {error}"))?;
-            return stdout
-                .write_all(b"\n")
-                .and_then(|()| stdout.flush())
-                .map_err(|error| format!("write editor output: {error}"));
-        }
+        [command] if command == "check" => return check(false),
+        [command, flag] if command == "check" && flag == "--hover" => return check(true),
         [command, input] if command == "build" => {
             let input = Path::new(input);
             (input, input.with_extension("exe"))
@@ -59,8 +46,39 @@ fn run(args: Vec<OsString>) -> Result<(), String> {
     }
     let source =
         fs::read_to_string(input).map_err(|error| format!("{}: {error}", input.display()))?;
-    let c = oak::compile_to_c(&source).map_err(|error| format!("{}:{error}", input.display()))?;
+    // Only the file name goes into the program, not the directories on this machine.
+    let name = input.file_name().unwrap_or_default().to_string_lossy();
+    let c = oak::compile_named_to_c(&source, &name)
+        .map_err(|error| format!("{}:{error}", input.display()))?;
     build_windows(&c, &output)
+}
+/// One line per diagnostic: severity, line, column and message, separated by tabs. With
+/// `hover`, also a line for each known value: "hover", line, column, title and detail.
+fn check(hover: bool) -> Result<(), String> {
+    let source = io::read_to_string(io::stdin()).map_err(|error| format!("read stdin: {error}"))?;
+    let mut stdout = io::stdout().lock();
+    let (diagnostics, notes) = oak::diagnose(&source);
+    let write_error = |error| format!("write stdout: {error}");
+    for found in diagnostics {
+        let severity = if found.error { "error" } else { "warning" };
+        let site = found.site;
+        writeln!(
+            stdout,
+            "{severity}\t{}\t{}\t{}",
+            site.line, site.column, found.message
+        )
+        .map_err(write_error)?;
+    }
+    for note in notes.iter().filter(|_| hover) {
+        let site = note.site;
+        writeln!(
+            stdout,
+            "hover\t{}\t{}\t{}\t{}",
+            site.line, site.column, note.title, note.detail
+        )
+        .map_err(write_error)?;
+    }
+    Ok(())
 }
 fn extension(path: &Path, expected: &str) -> bool {
     path.extension()
@@ -92,6 +110,8 @@ fn build_windows(c: &str, output: &Path) -> Result<(), String> {
         .args([
             "-std=c11",
             "-O2",
+            // C may assume a quiet loop ends. Oak makes no such assumption.
+            "-fno-finite-loops",
             "-static",
             "-s",
             "-Werror=return-type",
