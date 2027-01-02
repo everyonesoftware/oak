@@ -61,3 +61,62 @@ function total(a: Int32, b: Int32) -> Int32 {
 The syntax is experimental.
 
 Not in this slice: division, user-defined types, async, a language server, an interpreter, and additional targets. In particular, the documented source syntax is not a stable compatibility promise.
+
+## Experimental design: input, results and async
+
+None of this section is implemented. Names and syntax may change. "Direction" is what has been decided so far; "Proposals" are suggestions that are not yet agreed.
+
+### Direction
+
+**Input.** `process.getInputStream()` returns a `CharacterReadStream` with:
+
+- `readCharacter() -> Result<Character, StreamError>`
+- `readLine() -> Result<String, StreamError>`
+
+A `String` is a block of UTF-8, and a `Character` is a pointer into such a block. Each number type may have a static `parse(CharacterReadStream)`: `Int32.parse` returns `Result<Int32, ParseError>`, and `Int64.parse` returns an `Int64` result.
+
+**Results.** A `Result` is much like a JavaScript promise, but synchronous: it already holds its value or error. `then()`, `catch()`, `finally()`, `onValue()` and `onError()` each return a new `Result`. `await()` returns the value, and compiles only once the `Result` is proven successful or its errors are handled.
+
+- A `catch` that names no error type handles every error. Handling can also cover each error type the `Result` exposes.
+- `return` inside a `then` or `catch` block leaves only that block.
+- There is no `isError()`. Use the value inside `then`, or handle the error with `catch`. Inspecting an asynchronous result's state would mean waiting for it, much as `await()` does.
+
+```
+return Int32.parse(input)
+    .then((value) {
+        process.getOutputStream().writeLine(value);
+        return 0;
+    })
+    .catch((error) {
+        return 1;
+    })
+    .await();
+```
+
+The block syntax in this example is a placeholder.
+
+**Async.** Asynchronous work returns an `AsyncResult`, with no `async` or `await` keywords in the language. When a waiting `AsyncResult` does not have its value or error yet, the next queued one is checked or started. `CurrentProcess` may provide an `AsyncRunner` whose `schedule()` queues work.
+
+### Proposals
+
+**Method types.** `Result<T, E>` holds a `T` or an error from `E`, the set of error types still possible. A callback's parameter type says which errors it handles.
+
+| Method | Callback takes | Callback returns | Result |
+| --- | --- | --- | --- |
+| `then` | the value | `U` | `Result<U, E>` |
+| `then` | the value | `Result<U, F>` | `Result<U, E or F>` |
+| `catch` | an error | `T` | `Result<T, E minus that error>` |
+| `catch` | an error | `Result<T, F>` | `Result<T, (E minus that error) or F>` |
+| `onValue` | the value | nothing or `Result<_, F>` | same value, `E or F` |
+| `onError` | an error | nothing or `Result<_, F>` | same error, `E or F` |
+| `finally` | nothing | nothing or `Result<_, F>` | same outcome, `E or F` |
+
+`onError` observes an error without handling it. If an `onValue`, `onError` or `finally` callback fails, its error replaces the original outcome.
+
+**Checking.** Inside `unproven`, `await()` compiles with errors still possible and stops the program if one occurs. Silently dropping a `Result` that can fail is a compile error. Blocks can read outer names but not assign them.
+
+**Parsing.** `parse` skips leading whitespace, reads an optional `-` and digits, and leaves the next character unread. `ParseError` distinguishes end of input, not a number, out of range and stream failure. `StreamError` distinguishes end of input, invalid UTF-8 and a failed read.
+
+**Strings.** A `Character` is one Unicode code point. UTF-8 blocks are reference counted, and a `Character` keeps its block alive.
+
+**Scheduling.** Each task has its own stack, such as a Windows fiber, so a waiting task can be set aside and any ready one resumed. Tasks first take turns on one thread.
