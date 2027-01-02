@@ -52,12 +52,15 @@ fn signature(id: ir::FunctionId, function: &ir::Function) -> String {
 /// Whether evaluating can be observed: by writing output or by stopping the program.
 fn has_effect(value: &ir::Expression) -> bool {
     match &value.operation {
-        Operation::Call(..) | Operation::ConvertChecked(_) | Operation::CheckedArithmetic(..) => {
-            true
-        }
+        Operation::Call(..)
+        | Operation::ConvertChecked(_)
+        | Operation::CheckedArithmetic(..)
+        | Operation::CheckedDivision(..) => true,
         Operation::Number(_) | Operation::Read(_) => false,
         Operation::ConvertExact(inner) => has_effect(inner),
-        Operation::Arithmetic(_, left, right) => has_effect(left) || has_effect(right),
+        Operation::Arithmetic(_, left, right) | Operation::GuardedRemainder(left, right) => {
+            has_effect(left) || has_effect(right)
+        }
     }
 }
 /// Calls can write output, checks can stop the program, and C leaves operand order open. Oak
@@ -88,9 +91,10 @@ fn height(value: &ir::Expression) -> usize {
         Operation::Number(_) | Operation::Read(_) => 0,
         Operation::ConvertExact(inner) | Operation::ConvertChecked(inner) => height(inner),
         Operation::Call(_, args) => args.iter().map(height).max().unwrap_or(0),
-        Operation::Arithmetic(_, left, right) | Operation::CheckedArithmetic(_, left, right) => {
-            height(left).max(height(right))
-        }
+        Operation::Arithmetic(_, left, right)
+        | Operation::CheckedArithmetic(_, left, right)
+        | Operation::CheckedDivision(_, _, left, right)
+        | Operation::GuardedRemainder(left, right) => height(left).max(height(right)),
     }
 }
 fn expression(value: &ir::Expression) -> String {
@@ -111,17 +115,23 @@ fn expression(value: &ir::Expression) -> String {
             value.site.line,
             value.site.column
         ),
-        Operation::CheckedArithmetic(op, left, right) => {
+        Operation::CheckedArithmetic(op, left, right)
+        | Operation::CheckedDivision(op, _, left, right) => {
             let function = match op {
                 Arithmetic::Add => "oak_add",
                 Arithmetic::Subtract => "oak_subtract",
                 Arithmetic::Multiply => "oak_multiply",
+                Arithmetic::Divide => "oak_divide",
+                Arithmetic::Remainder => "oak_remainder",
             };
             let Site { line, column } = value.site;
             ordered(&[left, right], |sides| {
                 format!("{function}({}, {}, {line}, {column})", sides[0], sides[1])
             })
         }
+        Operation::GuardedRemainder(left, right) => ordered(&[left, right], |sides| {
+            format!("oak_guarded_remainder({}, {})", sides[0], sides[1])
+        }),
     }
 }
 fn condition(groups: &ir::Condition) -> String {

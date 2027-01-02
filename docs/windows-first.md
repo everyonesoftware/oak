@@ -12,11 +12,28 @@ Numeric values use signed `Int32` and `Int64`. Literals have exact ranges. Param
 
 ## Arithmetic
 
-`+`, `-` and `*` work on integers, with `*` binding tighter, and parentheses group. Expressions can be used wherever a value can, including conditions and arguments. Unary `-` applies only to literals. Operands and arguments are evaluated from left to right.
+`+`, `-`, `*`, `/` and `%` work on integers, with `*`, `/` and `%` binding tighter, and parentheses group. Expressions can be used wherever a value can, including conditions and arguments. Unary `-` applies only to literals. Operands and arguments are evaluated from left to right.
 
 Arithmetic means mathematical arithmetic: it never wraps or truncates, and a program compiles only if the result is proven to fit where it goes. Two `Int32` values can be added into an `Int64`, but returning their sum as `Int32` needs a proof. An inferred local takes the wider operand type, so `sum := a + b;` with `Int32` operands is an `Int32` and must be proven to fit; write `sum: Int64 = a + b;` for the wider result. Every intermediate result must be proven to fit in `Int64`.
 
-The checker derives a result's range from its operands' ranges. It does not relate values to each other: `a - a` is not known to be zero. Guards learn about parameters and locals from comparisons. `!=` trims an excluded value only at either end of a range.
+The checker derives a result's range from its operands' ranges. It does not relate values to each other: `a - a` is not known to be zero. Guards learn about parameters and locals from comparisons. `!=` trims an excluded value at either end of a range, and also remembers that a value is not zero. No other value can be left out of the middle of a range. A product of two nonzero values is also nonzero.
+
+### Division
+
+`/` rounds toward zero, and `%` is what remains, with the sign of the left operand: `-7 / 2` is `-3` and `-7 % 2` is `-1`.
+
+The divisor must be proven not to be zero, by its range or by a guard:
+
+```
+if (count == 0) {
+    return 0;
+}
+return total / count;    // count is not zero here
+```
+
+A comparison such as `count > 0` proves it too. Inside `unproven`, an unproven divisor is tested while the program runs. A divisor that is always zero is a compile error.
+
+A quotient must fit where it goes, like any other result: `Int32.min / -1` does not fit in `Int32`, and `Int64.min / -1` does not fit in `Int64`. A remainder always fits, and `Int64.min % -1` is `0`.
 
 ## Mutable locals and loops
 
@@ -52,7 +69,7 @@ function total(a: Int32, b: Int32) -> Int32 {
 }
 ```
 
-- Only an unproven narrowing or `Int64` overflow is tested. Proven operations cost nothing extra.
+- Only an unproven narrowing, `Int64` overflow or nonzero divisor is tested. Proven operations cost nothing extra.
 - An operation that could never succeed is still a compile error.
 - A failed test stops the program with exit code 3 and writes the file name, line and column to stderr. Nothing wraps or truncates. Handling a failure in Oak code is not supported.
 - The block covers only the code written in it. Functions called from it keep their own rules.
@@ -60,7 +77,7 @@ function total(a: Int32, b: Int32) -> Int32 {
 
 The syntax is experimental.
 
-Not in this slice: division, user-defined types, async, a language server, an interpreter, and additional targets. In particular, the documented source syntax is not a stable compatibility promise.
+Not in this slice: user-defined types, async, a language server, an interpreter, and additional targets. In particular, the documented source syntax is not a stable compatibility promise.
 
 ## Experimental design: input, results and async
 

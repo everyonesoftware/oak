@@ -18,6 +18,8 @@ pub enum Arithmetic {
     Add,
     Subtract,
     Multiply,
+    Divide,
+    Remainder,
 }
 impl Arithmetic {
     pub fn symbol(self) -> &'static str {
@@ -25,6 +27,8 @@ impl Arithmetic {
             Self::Add => "+",
             Self::Subtract => "-",
             Self::Multiply => "*",
+            Self::Divide => "/",
+            Self::Remainder => "%",
         }
     }
 }

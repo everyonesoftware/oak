@@ -63,7 +63,7 @@ fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
             .any(|p| rest.starts_with(p))
         {
             2
-        } else if "(){}.,;:=<>-+*".contains(first) {
+        } else if "(){}.,;:=<>-+*/%".contains(first) {
             1
         } else {
             return Err(site.error(format!("unexpected character {first:?}")));
@@ -317,12 +317,16 @@ impl<'a> Parser<'a> {
     }
     fn product(&mut self) -> Result<Expression<'a>, Error> {
         let mut left = self.operand()?;
-        while self.at("*") {
+        loop {
+            let op = match self.current().text {
+                "*" => Arithmetic::Multiply,
+                "/" => Arithmetic::Divide,
+                "%" => Arithmetic::Remainder,
+                _ => return Ok(left),
+            };
             let site = self.operator()?;
-            let right = Box::new(self.operand()?);
-            left = Expression::Arithmetic(Arithmetic::Multiply, site, Box::new(left), right);
+            left = Expression::Arithmetic(op, site, Box::new(left), Box::new(self.operand()?));
         }
-        Ok(left)
     }
     fn operator(&mut self) -> Result<Site, Error> {
         let site = self.bump().site;

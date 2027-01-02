@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::ir::{self, Operation as Op};
+use crate::ir::{self, DivisionRisk, Operation as Op};
 use crate::model::{Arithmetic, Compare, Type};
 use crate::syntax::{self as ast, Token};
 use crate::{Error, Site};
@@ -9,17 +9,31 @@ use crate::{Error, Site};
 struct Range {
     min: i64,
     max: i64,
+    /// Zero is excluded although it lies between `min` and `max`.
+    hole: bool,
 }
 impl Range {
+    /// A range from `min` to `max`, without zero if `nonzero`. None if that leaves nothing.
+    fn new(min: i64, max: i64, nonzero: bool) -> Option<Self> {
+        let min = if nonzero && min == 0 { 1 } else { min };
+        let max = if nonzero && max == 0 { -1 } else { max };
+        let hole = nonzero && min < 0 && max > 0;
+        (min <= max).then_some(Self { min, max, hole })
+    }
+    fn nonzero(self) -> bool {
+        self.hole || self.min > 0 || self.max < 0
+    }
     const fn full(ty: Type) -> Option<Self> {
         match ty {
             Type::Int32 => Some(Self {
                 min: i32::MIN as i64,
                 max: i32::MAX as i64,
+                hole: false,
             }),
             Type::Int64 => Some(Self {
                 min: i64::MIN,
                 max: i64::MAX,
+                hole: false,
             }),
             Type::Process => None,
         }
@@ -28,29 +42,36 @@ impl Range {
         Self {
             min: number,
             max: number,
+            hole: false,
         }
     }
     fn fits(self, target: Self) -> bool {
         target.min <= self.min && self.max <= target.max
     }
     fn union(self, other: Self) -> Self {
+        let min = self.min.min(other.min);
+        let max = self.max.max(other.max);
+        let nonzero = self.nonzero() && other.nonzero();
         Self {
-            min: self.min.min(other.min),
-            max: self.max.max(other.max),
+            min,
+            max,
+            hole: nonzero && min < 0 && max > 0,
         }
     }
     /// What is left of this range when `value op other` holds, or None if it never can.
     fn refine(self, op: Compare, other: Self) -> Option<Self> {
         let (mut min, mut max) = (Some(self.min), Some(self.max));
+        let mut nonzero = self.nonzero();
         match op {
             Compare::Lt => max = other.max.checked_sub(1).map(|n| n.min(self.max)),
             Compare::Gt => min = other.min.checked_add(1).map(|n| n.max(self.min)),
             Compare::Le => max = Some(other.max.min(self.max)),
             Compare::Ge => min = Some(other.min.max(self.min)),
             Compare::Eq => return self.intersect(other),
-            // Only an excluded endpoint can be expressed by a single range.
+            // A range can leave out zero or an endpoint, but no other value.
             Compare::Ne => {
                 if other.min == other.max {
+                    nonzero |= other.min == 0;
                     if other.min == self.min {
                         min = other.min.checked_add(1);
                     }
@@ -61,14 +82,14 @@ impl Range {
             }
         }
         match (min, max) {
-            (Some(min), Some(max)) if min <= max => Some(Self { min, max }),
+            (Some(min), Some(max)) => Self::new(min, max, nonzero),
             _ => None,
         }
     }
     fn intersect(self, other: Self) -> Option<Self> {
         let min = self.min.max(other.min);
         let max = self.max.min(other.max);
-        (min <= max).then_some(Self { min, max })
+        Self::new(min, max, self.nonzero() || other.nonzero())
     }
     /// The smallest and largest mathematical results, which may lie outside Int64.
     fn combine(self, op: Arithmetic, other: Self) -> (i128, i128) {
@@ -84,6 +105,31 @@ impl Range {
                     .fold((corners[0], corners[0]), |(min, max), n| {
                         (min.min(n), max.max(n))
                     })
+            }
+            // Rounding toward zero is monotonic in each operand while the divisor keeps its
+            // sign, so the extremes are at the ends of its negative and positive parts.
+            Arithmetic::Divide => {
+                let negative = (c < 0).then(|| [c, d.min(-1)]);
+                let positive = (d > 0).then(|| [c.max(1), d]);
+                negative
+                    .into_iter()
+                    .chain(positive)
+                    .flatten()
+                    .flat_map(|divisor| [a / divisor, b / divisor])
+                    .fold(None, |found: Option<(i128, i128)>, n| {
+                        Some(found.map_or((n, n), |(min, max)| (min.min(n), max.max(n))))
+                    })
+                    // Only a zero divisor is left, which never produces a value.
+                    .unwrap_or((0, 0))
+            }
+            // The remainder has the dividend's sign, and is smaller than the divisor.
+            Arithmetic::Remainder => {
+                let largest = (c.abs().max(d.abs()) - 1).max(0);
+                if a == b && c == d && c != 0 {
+                    (a % c, a % c)
+                } else {
+                    (a.min(0).max(-largest), b.max(0).min(largest))
+                }
             }
         }
     }
@@ -138,13 +184,16 @@ fn note(site: Site, title: String, range: Option<Range>) -> Note {
         n if n == i32::MAX.into() => "Int32.max".to_string(),
         n => n.to_string(),
     };
-    let detail = range.map_or_else(String::new, |range| {
+    let mut detail = range.map_or_else(String::new, |range| {
         if range.min == range.max {
             format!("Always {}", bound(range.min))
         } else {
             format!("Range: {} to {}", bound(range.min), bound(range.max))
         }
     });
+    if range.is_some_and(|range| range.hole) {
+        detail.push_str(", not 0");
+    }
     Note {
         site,
         title,
@@ -467,24 +516,36 @@ impl<'a> Checker<'a, '_> {
                 let (Some(a), Some(b)) = (left.range, right.range) else {
                     return Err(site.error("arithmetic requires integers"));
                 };
+                let symbol = op.symbol();
+                let divides = matches!(op, Arithmetic::Divide | Arithmetic::Remainder);
+                let by_zero = divides && !b.nonzero();
+                if by_zero && !self.exploring {
+                    if b == Range::exact(0) {
+                        return Err(site.error(format!("`{symbol}` always divides by zero")));
+                    }
+                    if !self.unproven {
+                        return Err(site.error(format!(
+                            "cannot prove the divisor of `{symbol}` is not zero"
+                        )));
+                    }
+                }
                 let (min, max) = a.combine(*op, b);
                 let overflows = min < i64::MIN.into() || max > i64::MAX.into();
                 if overflows && !self.unproven && !self.exploring {
-                    return Err(site.error(format!(
-                        "cannot prove `{}` does not overflow Int64",
-                        op.symbol()
-                    )));
+                    return Err(
+                        site.error(format!("cannot prove `{symbol}` does not overflow Int64"))
+                    );
                 }
                 if !self.exploring && (min > i64::MAX.into() || max < i64::MIN.into()) {
-                    return Err(site.error(format!("`{}` always overflows Int64", op.symbol())));
+                    return Err(site.error(format!("`{symbol}` always overflows Int64")));
                 }
                 // A result that survives the runtime check is within Int64.
                 let clamp = |n: i128| n.clamp(i64::MIN.into(), i64::MAX.into()) as i64;
-                let range = Range {
-                    min: clamp(min),
-                    max: clamp(max),
-                };
-                let title = format!("Result of `{}`", op.symbol());
+                // A product of nonzero values is nonzero.
+                let nonzero = matches!(op, Arithmetic::Multiply) && a.nonzero() && b.nonzero();
+                let range = Range::new(clamp(min), clamp(max), nonzero)
+                    .unwrap_or_else(|| Range::exact(clamp(min)));
+                let title = format!("Result of `{symbol}`");
                 self.notes.push(note(*site, title, Some(range)));
                 let natural = if left.natural == Type::Int32 && right.natural == Type::Int32 {
                     Type::Int32
@@ -493,10 +554,22 @@ impl<'a> Checker<'a, '_> {
                 };
                 let left = Box::new(self.exact(left, Type::Int64)?);
                 let right = Box::new(self.exact(right, Type::Int64)?);
-                let operation = if overflows {
-                    Op::CheckedArithmetic(*op, left, right)
-                } else {
-                    Op::Arithmetic(*op, left, right)
+                // C cannot evaluate this remainder, though its result, zero, is in range.
+                let traps = matches!(op, Arithmetic::Remainder)
+                    && a.min == i64::MIN
+                    && b.min <= -1
+                    && b.max >= -1;
+                let risk = match (by_zero, overflows) {
+                    (true, true) => Some(DivisionRisk::ZeroOrOverflow),
+                    (true, false) => Some(DivisionRisk::Zero),
+                    (false, true) if divides => Some(DivisionRisk::Overflow),
+                    _ => None,
+                };
+                let operation = match risk {
+                    Some(risk) => Op::CheckedDivision(*op, risk, left, right),
+                    None if overflows => Op::CheckedArithmetic(*op, left, right),
+                    None if traps => Op::GuardedRemainder(left, right),
+                    None => Op::Arithmetic(*op, left, right),
                 };
                 Ok(Value {
                     natural,
@@ -557,7 +630,10 @@ impl<'a> Checker<'a, '_> {
         };
         if !(fits || self.exploring || self.unproven && possible) {
             let subject = match expression.operation {
-                Op::Arithmetic(..) | Op::CheckedArithmetic(..) => "the result".to_string(),
+                Op::Arithmetic(..)
+                | Op::CheckedArithmetic(..)
+                | Op::CheckedDivision(..)
+                | Op::GuardedRemainder(..) => "the result".to_string(),
                 _ => expression.ty.to_string(),
             };
             let problem = if self.unproven {
@@ -641,10 +717,9 @@ fn widen(before: &Scope<'_>, next: &mut Scope<'_>) {
     for (name, binding) in next.iter_mut() {
         let full = Range::full(binding.ty);
         if let (Some(old), Some(new), Some(full)) = (before[name].range, binding.range, full) {
-            binding.range = Some(Range {
-                min: if new.min < old.min { full.min } else { new.min },
-                max: if new.max > old.max { full.max } else { new.max },
-            });
+            let min = if new.min < old.min { full.min } else { new.min };
+            let max = if new.max > old.max { full.max } else { new.max };
+            binding.range = Range::new(min, max, new.nonzero());
         }
     }
 }

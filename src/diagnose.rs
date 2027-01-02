@@ -1,7 +1,7 @@
 //! What an editor shows for a source file. It runs the compiler's own parser and checker.
 
 use crate::check::{self, Note};
-use crate::ir::{Condition, Expression, Operation, Statement};
+use crate::ir::{Condition, DivisionRisk, Expression, Operation, Statement};
 use crate::{syntax, Site};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -73,12 +73,24 @@ fn expression(found: &mut Vec<Diagnostic>, value: &Expression) {
             check(format!("the value might not fit in {}", value.ty));
             expression(found, inner);
         }
-        Operation::Arithmetic(_, left, right) => {
+        Operation::Arithmetic(_, left, right) | Operation::GuardedRemainder(left, right) => {
             expression(found, left);
             expression(found, right);
         }
         Operation::CheckedArithmetic(op, left, right) => {
             check(format!("`{}` might overflow Int64", op.symbol()));
+            expression(found, left);
+            expression(found, right);
+        }
+        Operation::CheckedDivision(op, risk, left, right) => {
+            let symbol = op.symbol();
+            check(match risk {
+                DivisionRisk::Zero => format!("the divisor of `{symbol}` might be zero"),
+                DivisionRisk::Overflow => format!("`{symbol}` might overflow Int64"),
+                DivisionRisk::ZeroOrOverflow => {
+                    format!("`{symbol}` might divide by zero or overflow Int64")
+                }
+            });
             expression(found, left);
             expression(found, right);
         }

@@ -241,3 +241,58 @@ fn a_loop_that_never_ends_is_not_optimized_away() {
     let _ = child.wait();
     assert!(finished.is_none(), "{finished:?}");
 }
+
+#[test]
+fn division_rounds_toward_zero_and_handles_the_smallest_value() {
+    let run = Case::new().build_and_run(
+        "function show(process: CurrentProcess, value: Int32) -> Int32 {
+            process.getOutputStream().writeLine(value);
+            return value;
+        }
+        function low() -> Int64 { return Int64.min; }
+        function negative() -> Int64 { return 0 - 1; }
+        function main(process: CurrentProcess) -> Int32 {
+            a := show(process, (0 - 7) / 2);
+            b := show(process, (0 - 7) % 2);
+            c := show(process, 7 / (0 - 2));
+            d := show(process, 7 % (0 - 2));
+            big := low();
+            by := negative();
+            if (by == 0) { return 1; }
+            rest := big % by;
+            if (rest != 0) { return 1; }
+            unproven { checked: Int32 = big % by; e := show(process, checked); }
+            return 0;
+        }",
+    );
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+        "-3\n-1\n-3\n1\n0\n"
+    );
+}
+
+#[test]
+fn failed_division_checks_stop_the_program() {
+    for (expression, problem) in [
+        ("big / zero", "`/` by zero"),
+        ("big % zero", "`%` by zero"),
+        ("big / negative", "`/` overflows Int64"),
+    ] {
+        let run = Case::new().build_and_run(&format!(
+            "function low() -> Int64 {{ return Int64.min; }}
+            function none() -> Int64 {{ return 0; }}
+            function minus() -> Int64 {{ return 0 - 1; }}
+            function main(process: CurrentProcess) -> Int32 {{
+                big := low();
+                zero := none();
+                negative := minus();
+                unproven {{ result := {expression}; }}
+                return 0;
+            }}"
+        ));
+        assert_eq!(run.status.code(), Some(3), "{expression}");
+        let error = String::from_utf8_lossy(&run.stderr);
+        assert!(error.contains(problem), "{error}");
+    }
+}
